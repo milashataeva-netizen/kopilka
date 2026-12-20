@@ -44,6 +44,8 @@
 #include <thread>
 #include <variant>
 #include <vector>
+#include "utils/JsonUtils.h"
+#include "utils/Validation.h"
 
 #ifdef _WIN32
   using socket_t = SOCKET;
@@ -71,7 +73,7 @@
 
 namespace fs = std::filesystem;
 
-//Настройки
+// ───────────────────────── Настройки ─────────────────────────
 struct Config {
     std::string bind = "127.0.0.1";
     int port = 8080;
@@ -88,7 +90,7 @@ static std::string envOr(const char* k, const std::string& d) {
     return (v && *v) ? std::string(v) : d;
 }
 
-//Утилиты
+// ───────────────────────── Утилиты ─────────────────────────
 static std::string toHex(const unsigned char* p, size_t n) {
     static const char* d = "0123456789abcdef";
     std::string s;
@@ -142,94 +144,6 @@ static bool verifyPassword(const std::string& pw, const std::string& stored) {
     return h.size() == parts[3].size() && CRYPTO_memcmp(h.data(), parts[3].data(), h.size()) == 0;
 }
 
-static std::string jsonEscape(const std::string& s) {
-    std::string o;
-    o.reserve(s.size() + 8);
-    for (unsigned char c : s) {
-        switch (c) {
-            case '"': o += "\\\""; break;
-            case '\\': o += "\\\\"; break;
-            case '\n': o += "\\n"; break;
-            case '\r': o += "\\r"; break;
-            case '\t': o += "\\t"; break;
-            default:
-                if (c < 0x20) { char b[8]; snprintf(b, sizeof b, "\\u%04x", c); o += b; }
-                else o += (char)c;
-        }
-    }
-    return o;
-}
-static void appendUtf8(std::string& o, unsigned cp) {
-    if (cp < 0x80) o += (char)cp;
-    else if (cp < 0x800) { o += (char)(0xC0 | (cp >> 6)); o += (char)(0x80 | (cp & 0x3F)); }
-    else if (cp < 0x10000) { o += (char)(0xE0 | (cp >> 12)); o += (char)(0x80 | ((cp >> 6) & 0x3F)); o += (char)(0x80 | (cp & 0x3F)); }
-    else { o += (char)(0xF0 | (cp >> 18)); o += (char)(0x80 | ((cp >> 12) & 0x3F)); o += (char)(0x80 | ((cp >> 6) & 0x3F)); o += (char)(0x80 | (cp & 0x3F)); }
-}
-
-// Минимальный разбор плоского JSON-объекта: значения — строки или скаляры.
-static bool parseFlatJson(const std::string& s, std::map<std::string, std::string>& out) {
-    size_t i = 0, n = s.size();
-    auto ws = [&] { while (i < n && isspace((unsigned char)s[i])) ++i; };
-    auto str = [&](std::string& r) -> bool {
-        if (i >= n || s[i] != '"') return false;
-        ++i; r.clear();
-        while (i < n && s[i] != '"') {
-            if (s[i] == '\\') {
-                if (++i >= n) return false;
-                switch (s[i]) {
-                    case 'n': r += '\n'; break; case 't': r += '\t'; break; case 'r': r += '\r'; break;
-                    case 'b': r += '\b'; break; case 'f': r += '\f'; break;
-                    case '/': r += '/'; break; case '\\': r += '\\'; break; case '"': r += '"'; break;
-                    case 'u': {
-                        if (i + 4 >= n) return false;
-                        unsigned cp = (unsigned)strtoul(s.substr(i + 1, 4).c_str(), nullptr, 16);
-                        i += 4;
-                        if (cp >= 0xD800 && cp < 0xDC00 && i + 6 < n && s[i + 1] == '\\' && s[i + 2] == 'u') {
-                            unsigned lo = (unsigned)strtoul(s.substr(i + 3, 4).c_str(), nullptr, 16);
-                            if (lo >= 0xDC00 && lo < 0xE000) { cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00); i += 6; }
-                        }
-                        appendUtf8(r, cp);
-                        break;
-                    }
-                    default: return false;
-                }
-                ++i;
-            } else r += s[i++];
-        }
-        if (i >= n) return false;
-        ++i;
-        return true;
-    };
-    ws();
-    if (i >= n || s[i] != '{') return false;
-    ++i; ws();
-    if (i < n && s[i] == '}') return true;
-    while (i < n) {
-        ws();
-        std::string k, v;
-        if (!str(k)) return false;
-        ws();
-        if (i >= n || s[i] != ':') return false;
-        ++i; ws();
-        if (i < n && s[i] == '"') { if (!str(v)) return false; }
-        else {
-            size_t st = i;
-            while (i < n && s[i] != ',' && s[i] != '}') {
-                if (s[i] == '{' || s[i] == '[') return false;
-                ++i;
-            }
-            v = s.substr(st, i - st);
-            while (!v.empty() && isspace((unsigned char)v.back())) v.pop_back();
-        }
-        out[k] = v;
-        ws();
-        if (i < n && s[i] == ',') { ++i; continue; }
-        if (i < n && s[i] == '}') return true;
-        return false;
-    }
-    return false;
-}
-
 static std::string urlDecode(const std::string& s) {
     std::string o;
     for (size_t i = 0; i < s.size(); ++i) {
@@ -269,7 +183,7 @@ static size_t utf8Len(const std::string& s) {
     return n;
 }
 
-//База данных
+// ───────────────────────── База данных ─────────────────────────
 using Param = std::variant<std::string, long long>;
 using Row = std::vector<std::string>;
 
@@ -278,11 +192,27 @@ public:
     sqlite3* h = nullptr;
     std::mutex m;
 
+    Db() = default;
+    Db(const Db&) = delete;
+    Db& operator=(const Db&) = delete;
+
+    ~Db() {
+        if (h) sqlite3_close(h);
+    }
+
     void open(const std::string& path, const std::string& schemaFile) {
-        if (sqlite3_open(path.c_str(), &h) != SQLITE_OK) throw std::runtime_error("Не удалось открыть БД: " + path);
+        if (h) throw std::runtime_error("База данных уже открыта");
+        if (sqlite3_open(path.c_str(), &h) != SQLITE_OK) {
+            std::string message = h ? sqlite3_errmsg(h) : "неизвестная ошибка";
+            if (h) { sqlite3_close(h); h = nullptr; }
+            throw std::runtime_error("Не удалось открыть БД: " + path + ": " + message);
+        }
         sqlite3_busy_timeout(h, 5000);
         std::ifstream f(schemaFile);
-        if (!f) throw std::runtime_error("Не найден файл схемы: " + schemaFile + " (запускайте из корня проекта)");
+        if (!f) {
+            sqlite3_close(h); h = nullptr;
+            throw std::runtime_error("Не найден файл схемы: " + schemaFile + " (запускайте из корня проекта)");
+        }
         std::stringstream ss;
         ss << f.rdbuf();
         char* err = nullptr;
@@ -290,19 +220,24 @@ public:
         if (sqlite3_exec(h, ss.str().c_str(), nullptr, nullptr, &err) != SQLITE_OK) {
             std::string e = err ? err : "?";
             sqlite3_free(err);
+            sqlite3_close(h); h = nullptr;
             throw std::runtime_error("Ошибка схемы: " + e);
         }
     }
     // Выполняет запрос. Возвращает false при ошибке SQLite (code — её код).
     bool run(const std::string& sql, const std::vector<Param>& params, std::vector<Row>* rows = nullptr, int* code = nullptr) {
         std::lock_guard<std::mutex> lk(m);
+        if (!h) { if (code) *code = SQLITE_MISUSE; return false; }
         sqlite3_exec(h, "PRAGMA foreign_keys=ON;", nullptr, nullptr, nullptr);
         sqlite3_stmt* st = nullptr;
         int rc = sqlite3_prepare_v2(h, sql.c_str(), -1, &st, nullptr);
         if (rc != SQLITE_OK) { if (code) *code = rc; return false; }
         for (size_t i = 0; i < params.size(); ++i) {
-            if (auto s = std::get_if<std::string>(&params[i])) sqlite3_bind_text(st, (int)i + 1, s->c_str(), (int)s->size(), SQLITE_TRANSIENT);
-            else sqlite3_bind_int64(st, (int)i + 1, std::get<long long>(params[i]));
+            if (auto value = std::get_if<std::string>(&params[i]))
+                rc = sqlite3_bind_text(st, (int)i + 1, value->c_str(), (int)value->size(), SQLITE_TRANSIENT);
+            else
+                rc = sqlite3_bind_int64(st, (int)i + 1, std::get<long long>(params[i]));
+            if (rc != SQLITE_OK) { sqlite3_finalize(st); if (code) *code = rc; return false; }
         }
         while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
             if (rows) {
@@ -319,10 +254,13 @@ public:
         if (code) *code = rc;
         return rc == SQLITE_DONE;
     }
-    long long lastId() { std::lock_guard<std::mutex> lk(m); return sqlite3_last_insert_rowid(h); }
+    long long lastId() {
+        std::lock_guard<std::mutex> lk(m);
+        return h ? sqlite3_last_insert_rowid(h) : 0;
+    }
 } db;
 
-//Данные нового аккаунта
+// ───────────────────────── Данные нового аккаунта ─────────────────────────
 static const char* DEFAULT_DATA = R"JSON({"v":1,"categories":{"expense":[
 {"id":"e1","name":"Продукты","emoji":"🛒"},{"id":"e2","name":"Кафе и рестораны","emoji":"🍽️"},
 {"id":"e3","name":"Транспорт","emoji":"🚌"},{"id":"e4","name":"Здоровье","emoji":"💊"},
@@ -335,7 +273,7 @@ static const char* DEFAULT_DATA = R"JSON({"v":1,"categories":{"expense":[
 {"id":"i5","name":"Возвраты","emoji":"↩️"},{"id":"i6","name":"Прочие доходы","emoji":"💰"}]},
 "transactions":[],"budgets":[],"goals":[],"subscriptions":[]})JSON";
 
-//HTTP
+// ───────────────────────── HTTP ─────────────────────────
 struct Request {
     std::string method, path, query, body, ip;
     std::map<std::string, std::string> headers;
@@ -359,7 +297,7 @@ static const char* statusText(int c) {
 static Response jsonErr(int code, const std::string& msg) {
     Response r;
     r.status = code;
-    r.body = "{\"error\":\"" + jsonEscape(msg) + "\"}";
+    r.body = "{\"error\":\"" + JsonUtils::jsonEscape(msg) + "\"}";
     return r;
 }
 static Response jsonOk(const std::string& body, int code = 200) {
@@ -398,7 +336,7 @@ static void writeResponse(socket_t fd, const Response& r, bool headOnly) {
     if (!headOnly) sendAll(fd, r.body.data(), r.body.size());
 }
 
-//Защита от перебора
+// ───────────────────────── Защита от перебора ─────────────────────────
 struct Attempt { int fails = 0; time_t first = 0; };
 static std::map<std::string, Attempt> g_attempts;
 static std::mutex g_attMx;
@@ -422,9 +360,9 @@ static void noteOk(const std::string& ip) {
     g_attempts.erase(ip);
 }
 
-//API
+// ───────────────────────── API ─────────────────────────
 static std::string userJson(const std::string& name, const std::string& email) {
-    return "{\"name\":\"" + jsonEscape(name) + "\",\"email\":\"" + jsonEscape(email) + "\"}";
+    return "{\"name\":\"" + JsonUtils::jsonEscape(name) + "\",\"email\":\"" + JsonUtils::jsonEscape(email) + "\"}";
 }
 
 static std::string newSession(long long uid) {
@@ -448,15 +386,6 @@ static bool authUser(const Request& rq, long long& uid, std::string* tokenHash =
     return true;
 }
 
-static bool validEmail(const std::string& e) {
-    if (e.size() < 5 || e.size() > 254) return false;
-    size_t at = e.find('@');
-    if (at == std::string::npos || at == 0 || at != e.rfind('@')) return false;
-    size_t dot = e.find('.', at);
-    if (dot == std::string::npos || dot == at + 1 || dot + 1 >= e.size()) return false;
-    for (unsigned char c : e) if (isspace(c) || c < 0x20) return false;
-    return true;
-}
 
 static Response sessionReply(long long uid, const std::string& name, const std::string& email) {
     std::vector<Row> d;
@@ -469,11 +398,11 @@ static Response sessionReply(long long uid, const std::string& name, const std::
 static Response apiRegister(const Request& rq) {
     if (throttled(rq.ip)) return jsonErr(429, "Слишком много попыток. Подождите несколько минут.");
     std::map<std::string, std::string> b;
-    if (!parseFlatJson(rq.body, b)) return jsonErr(400, "Некорректный запрос");
+    if (!JsonUtils::parseFlatJson(rq.body, b)) return jsonErr(400, "Некорректный запрос");
     std::string name = trim(b["name"]), email = lower(trim(b["email"])), pw = b["password"];
     if (name.empty()) return jsonErr(400, "Введите имя");
     if (utf8Len(name) > 60) return jsonErr(400, "Имя слишком длинное (до 60 символов)");
-    if (!validEmail(email)) return jsonErr(400, "Введите корректный email");
+    if (!Validation::validEmail(email)) return jsonErr(400, "Введите корректный email");
     if (utf8Len(pw) < 8) return jsonErr(400, "Пароль должен быть не короче 8 символов");
     if (pw.size() > 200) return jsonErr(400, "Пароль слишком длинный");
     if (b.count("password2") && b["password2"] != pw) return jsonErr(400, "Пароли не совпадают");
@@ -493,7 +422,7 @@ static Response apiRegister(const Request& rq) {
 static Response apiLogin(const Request& rq) {
     if (throttled(rq.ip)) return jsonErr(429, "Слишком много попыток. Подождите несколько минут.");
     std::map<std::string, std::string> b;
-    if (!parseFlatJson(rq.body, b)) return jsonErr(400, "Некорректный запрос");
+    if (!JsonUtils::parseFlatJson(rq.body, b)) return jsonErr(400, "Некорректный запрос");
     std::string email = lower(trim(b["email"])), pw = b["password"];
     if (email.empty() || pw.empty()) return jsonErr(400, "Введите email и пароль");
     if (pw.size() > 200) return jsonErr(401, "Неверный email или пароль");
@@ -539,7 +468,7 @@ static Response apiLogout(const Request& rq) {
     return jsonOk("{\"ok\":true}");
 }
 
-//Статика
+// ───────────────────────── Статика ─────────────────────────
 static std::string mimeFor(const std::string& ext) {
     static const std::map<std::string, std::string> m = {
         {".html", "text/html; charset=utf-8"}, {".css", "text/css; charset=utf-8"},
@@ -591,7 +520,7 @@ static Response route(const Request& rq) {
     return serveStatic(rq);
 }
 
-//Соединения
+// ───────────────────────── Соединения ─────────────────────────
 static std::atomic<int> g_active{0};
 
 static void handleClient(socket_t fd, std::string ip) {
