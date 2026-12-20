@@ -1,0 +1,49 @@
+@startuml
+skinparam classAttributeIconSize 0
+class Config {
+  +bind: string
+  +port: int
+  +publicDir: string
+  +dbPath: string
+  +schemaPath: string
+  +maxBody: size_t
+  +sessionDays: int
+  +pbkdf2Iter: int
+}
+class Db {
+  -h: sqlite3*
+  -m: mutex
+  +open(path, schemaFile): void
+  +run(sql, params, rows, code): bool
+  +lastId(): long long
+  +~Db()
+}
+class Request {
+  +method: string
+  +path: string
+  +query: string
+  +body: string
+  +ip: string
+  +headers: map
+}
+class Response {
+  +status: int
+  +type: string
+  +body: string
+  +headers: vector
+}
+package "Обработчики HTTP и API" as HttpHandlers
+class JsonUtils {
+  {static} jsonEscape(value): string
+  {static} parseFlatJson(source, result): bool
+}
+
+class Validation {
+  {static} validEmail(email): bool
+}
+HttpHandlers ..> Db : SQL-запросы
+HttpHandlers ..> Request : принимает
+HttpHandlers ..> Response : формирует
+HttpHandlers ..> JsonUtils : JSON
+HttpHandlers ..> Validation : проверка email
+@enduml
