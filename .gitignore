@@ -1,4 +1,6 @@
 build/
+build_*/
+cmake-build-*/
 *.exe
 *.o
 *.obj

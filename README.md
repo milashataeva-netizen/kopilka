@@ -7,10 +7,16 @@ kopilka/
 ├── CMakeLists.txt
 ├── schema.sql              # схема БД (SQLite) — применяется сервером при старте
 ├── schema.postgres.sql     # та же модель для PostgreSQL/Supabase + политики RLS
-├── src/main.cpp            # HTTP-сервер, API, авторизация, статика
-├── src/utils/              # JSON и проверка входных данных
+├── src/main.cpp            # точка входа приложения
+├── src/config/             # конфигурация
+├── src/server/             # HTTP-сервер, парсер запросов, Router и Routes
+├── src/controllers/        # обработчики авторизации, финансов и статики
+├── src/services/           # AuthService, SessionManager, RateLimiter
+├── src/database/           # доступ к SQLite
+├── src/http/               # HTTP-модели, статусы и ResponseWriter
+├── src/utils/              # JSON, криптография, HTTP и даты
 ├── tests/                  # модульные тесты
-├── docs/                   # UML-диаграмма
+├── docs/                   # UML-диаграммы
 └── public/
     ├── index.html
     ├── style.css
@@ -36,6 +42,16 @@ kopilka/
    ```
 Запускать нужно из терминала MSYS2 MINGW64: там лежат нужные DLL. Остановка — `Ctrl+C`.
 
+### Visual Studio (CMake)
+
+1. Установите workload **Desktop development with C++** и компонент CMake.
+2. Установите зависимости SQLite и OpenSSL, например через vcpkg:
+   ```powershell
+   vcpkg install sqlite3:x64-windows openssl:x64-windows
+   ```
+3. Откройте корневую папку проекта через **File → Open → Folder**. Если vcpkg не подключён глобально, укажите в настройках CMake параметр `CMAKE_TOOLCHAIN_FILE` с путём к `vcpkg/scripts/buildsystems/vcpkg.cmake`.
+4. Выберите конфигурацию x64-Debug или x64-Release и соберите цель `kopilka`. Тесты запускаются через CTest.
+
 Для Linux: `sudo apt install build-essential cmake libsqlite3-dev libssl-dev`, затем те же `cmake`-команды без `-G Ninja`.
 
 ### Настройки (переменные окружения)
@@ -55,6 +71,16 @@ kopilka/
 | GET | `/api/data` | (Bearer) → `{user,data,updated_at}` |
 | POST/PUT | `/api/sync` (или `/api/data`) | (Bearer) тело — JSON-документ данных пользователя |
 | POST | `/api/logout` | (Bearer) завершает сессию |
+
+## Архитектура серверной части
+
+- `main.cpp` загружает конфигурацию и запускает сервер.
+- `HttpServer` управляет TCP-соединениями, `RequestParser` разбирает входящие HTTP-запросы.
+- `Router` хранит пары HTTP-метод/путь и вызывает обработчики; `Routes` регистрирует API-маршруты.
+- `ResponseWriter` централизованно формирует HTTP-ответы и защитные заголовки; `HttpStatus` хранит текстовые представления статусов.
+- Контроллеры делегируют бизнес-операции сервисам и базе данных.
+- `Database` инкапсулирует работу с SQLite и параметризованными запросами.
+- Вспомогательные функции сгруппированы по назначению в `utils/`.
 
 ## Безопасность
 - Пароли: PBKDF2-HMAC-SHA256, 150 000 итераций, случайная соль; сравнение за постоянное время.
@@ -90,4 +116,4 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-Тесты проверяют разбор плоского JSON, обработку некорректных строк, экранирование JSON и проверку адреса электронной почты. UML-диаграмма находится в `docs/class_diagram.puml`.
+Тесты проверяют разбор плоского JSON, обработку некорректных строк, экранирование JSON и проверку адреса электронной почты. UML-диаграммы находятся в `docs/class_diagram.puml`, `docs/class_diagram.dot` и `docs/class_diagram.png`.

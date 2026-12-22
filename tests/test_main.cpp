@@ -1,5 +1,6 @@
 #include "utils/JsonUtils.h"
 #include "utils/Validation.h"
+#include "http/HttpStatus.h"
 #include <iostream>
 #include <map>
 #include <string>
@@ -27,6 +28,11 @@ int main() {
     check(!Validation::validEmail("@example.com"), "email without local part rejected");
     check(!Validation::validEmail("student@localhost"), "email without domain dot rejected");
     check(!Validation::validEmail("student @example.com"), "email with whitespace rejected");
+
+    check(std::string(statusText(HttpStatus::Ok)) == "OK", "HTTP 200 status text");
+    check(std::string(statusText(HttpStatus::NotFound)) == "Not Found", "HTTP 404 status text");
+    check(std::string(statusText(HttpStatus::InternalServerError)) == "Internal Server Error", "HTTP 500 status text");
+    check(std::string(statusText(static_cast<HttpStatus>(418))) == "Internal Server Error", "unknown HTTP status fallback");
 
     std::cout << "\nTests failed: " << failures << '\n';
     return failures == 0 ? 0 : 1;

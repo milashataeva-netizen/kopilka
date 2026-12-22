@@ -1,5 +1,7 @@
 @startuml
 skinparam classAttributeIconSize 0
+skinparam packageStyle rectangle
+
 class Config {
   +bind: string
   +port: int
@@ -10,13 +12,10 @@ class Config {
   +sessionDays: int
   +pbkdf2Iter: int
 }
-class Db {
-  -h: sqlite3*
-  -m: mutex
+class Database {
   +open(path, schemaFile): void
   +run(sql, params, rows, code): bool
   +lastId(): long long
-  +~Db()
 }
 class Request {
   +method: string
@@ -32,18 +31,112 @@ class Response {
   +body: string
   +headers: vector
 }
-package "Обработчики HTTP и API" as HttpHandlers
-class JsonUtils {
-  {static} jsonEscape(value): string
-  {static} parseFlatJson(source, result): bool
+class HttpServer {
+  +runServer(): int
+  -handleClient(socket, ip): void
+}
+class RequestParser {
+  +parse(socket, ip, request, error): bool
+}
+class Router {
+  +add(method, path, handler): void
+  +dispatch(request): Response
+}
+class Routes {
+  +registerRoutes(router): void
+}
+class ResponseWriter {
+  +writeResponse(socket, response, headOnly): void
+}
+class HttpStatus {
+  {static} statusText(status): const char*
+}
+class AuthController {
+  +registerUser(request): Response
+  +login(request): Response
+  +logout(request): Response
+}
+class FinanceController {
+  +getData(request): Response
+  +sync(request): Response
+}
+class StaticController {
+  +serve(request): Response
+}
+class AuthService {
+  {static} hashPassword(password): string
+  {static} verifyPassword(password, hash): bool
+}
+class SessionManager {
+  {static} create(userId): string
+  {static} authenticate(request, userId, tokenHash): bool
+}
+class RateLimiter {
+  {static} isBlocked(ip): bool
+  {static} recordFailure(ip): void
+  {static} reset(ip): void
+}
+class SecurityUtils
+class HttpUtils
+class DateUtils
+class JsonUtils
+class Validation
+
+package "server" {
+  HttpServer
+  RequestParser
+  Router
+  Routes
+}
+package "controllers" {
+  AuthController
+  FinanceController
+  StaticController
+}
+package "services" {
+  AuthService
+  SessionManager
+  RateLimiter
+}
+package "http" {
+  Request
+  Response
+  ResponseWriter
+  HttpStatus
+}
+package "database" { Database }
+package "utils" {
+  SecurityUtils
+  HttpUtils
+  DateUtils
+  JsonUtils
+  Validation
 }
 
-class Validation {
-  {static} validEmail(email): bool
-}
-HttpHandlers ..> Db : SQL-запросы
-HttpHandlers ..> Request : принимает
-HttpHandlers ..> Response : формирует
-HttpHandlers ..> JsonUtils : JSON
-HttpHandlers ..> Validation : проверка email
+HttpServer --> RequestParser
+HttpServer --> Router
+HttpServer --> ResponseWriter
+Router --> Routes : configured by
+Router --> AuthController
+Router --> FinanceController
+Router --> StaticController
+AuthController --> AuthService
+AuthController --> SessionManager
+AuthController --> RateLimiter
+FinanceController --> SessionManager
+AuthController --> Database
+FinanceController --> Database
+SessionManager --> Database
+StaticController --> HttpUtils
+ResponseWriter --> HttpStatus
+AuthController --> JsonUtils
+AuthController --> Validation
+AuthService --> SecurityUtils
+SessionManager --> SecurityUtils
+FinanceController --> DateUtils
+Database ..> Config
+RequestParser --> Request
+Router --> Request
+Router --> Response
+ResponseWriter --> Response
 @enduml
